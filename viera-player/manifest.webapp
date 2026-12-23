@@ -1,0 +1,13 @@
+{
+  "name": "Viera Player",
+  "description": "Lettore IPTV leggero per televisori Panasonic con Firefox OS",
+  "version": "0.1.0",
+  "launch_path": "/index.html",
+  "type": "privileged",
+  "icons": { "128": "/icon128.png" },
+  "developer": { "name": "CaporaleVincenzoAlberto", "url": "https://github.com/CaporaleVincenzoAlberto" },
+  "permissions": { "systemXHR": { "description": "Legge gli elenchi dal server scelto dall'utente" } },
+  "orientation": "landscape",
+  "fullscreen": "true",
+  "default_locale": "it"
+}

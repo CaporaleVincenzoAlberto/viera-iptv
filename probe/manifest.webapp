@@ -1,0 +1,13 @@
+{
+  "name": "Prova IPTV",
+  "description": "Verifica motore, tasti e formati video del televisore",
+  "version": "1.0.0",
+  "launch_path": "/index.html",
+  "type": "privileged",
+  "icons": { "128": "/icon128.png" },
+  "developer": { "name": "local", "url": "http://localhost/" },
+  "permissions": { "systemXHR": { "description": "Chiamate al provider senza CORS" } },
+  "orientation": "landscape",
+  "fullscreen": "true",
+  "default_locale": "it"
+}
