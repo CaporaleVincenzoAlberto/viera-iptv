@@ -3,20 +3,25 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const shotHome = process.argv[3] === 'home';
 const APP = new URL('../viera-player/', import.meta.url), shot = process.argv[2];
 const BIG = Array.from({ length: 86000 }, (_, i) => ({ num: i, name: 'Grande film ' + i, stream_id: 1000 + i, stream_icon: 'http://127.0.0.1/' + i + '.jpg', container_extension: 'mp4', plot: 'x'.repeat(230), category_ids: [1, 2] }));
+const PART = process.env.PART; // 1: browsing and player, 2: adult content and search. Without it both run at once.
+if (!shot && !PART) {
+    const codes = await Promise.all(['1', '2'].map(p => new Promise(r => spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, PART: p }, stdio: 'inherit' }).on('exit', r))));
+    process.exit(codes.some(Boolean) ? 1 : 0);
+}
 let big = false; // switched on by /big
 const mock = {
-    get_live_categories: [{ category_id: '1', category_name: 'Canali' }], get_vod_categories: [{ category_id: '2', category_name: 'Film A' }], get_series_categories: [{ category_id: '3', category_name: 'Serie A' }],
+    get_live_categories: [{ category_id: '1', category_name: 'Canali' }], get_vod_categories: [{ category_id: '2', category_name: 'Film A' }, { category_id: '66', category_name: 'XXX Prova' }], get_series_categories: [{ category_id: '3', category_name: 'Serie A' }],
     get_live_streams: [1, 2, 3].map(i => ({ stream_id: i, name: 'Canale ' + i })),
-    get_vod_streams: Array.from({ length: 40 }, (_, i) => ({ stream_id: i, name: i === 7 ? 'Caffè },{ "nero"' : 'Film <b>' + i, is_adult: i === 8 ? '1' : '0', container_extension: 'mkv' })),
+    get_vod_streams: Array.from({ length: 42 }, (_, i) => ({ stream_id: i, name: i === 7 ? 'Caffè },{ "nero"' : 'Film <b>' + i, is_adult: i === 40 ? '1' : '0', category_id: i === 41 ? '66' : '2', container_extension: 'mkv' })),
     get_vod_info: { info: { plot: 'Trama', genre: 'Commedia' } }, get_series: [{ series_id: 9, name: 'Show' }, { series_id: 10, name: 'Money Heist' }],
     get_series_info: { info: { plot: 'Trama serie' }, episodes: { 1: [{ id: 11, episode_num: 1, title: 'Uno' }, { id: 12, episode_num: 2, title: 'Due' }], 2: [{ id: 21, episode_num: 1, title: 'Tre' }] } },
 };
-function scenario() {
+function scenario(part) {
     const log = [], $ = id => document.getElementById(id), v = $('video'), wait = ms => new Promise(r => setTimeout(r, ms));
     const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Backspace: 8, Yellow: 590, Blue: 406, Forward: 417, ChUp: 516, ChDown: 517, Green: 404, Red: 403 };
     let code = 3, time = 0, src = '', paused = true;
@@ -46,6 +51,7 @@ function scenario() {
     const toResults = () => key(...Array(6).fill('ArrowRight'));
     return (async () => {
         await wait(200);
+        if (part === '1') {
         const [u, n, p] = document.querySelectorAll('input'), at = () => document.querySelector('#form .sel');
         await key('ArrowDown'); ok('giu cambia campo senza tastiera', at() === n && document.activeElement !== n);
         await key('Enter'); ok('OK apre il campo', document.activeElement === n);
@@ -54,7 +60,7 @@ function scenario() {
         ok('password errata rifiutata', shown('form') && !store('cfg'));
         p.value = 'p&1'; document.querySelector('button').click(); await wait(60); await idle();
         ok('accesso', title() === 'Viera Player' && store('cfg').url === 'http://' + location.host);
-        await key('ArrowRight'); await holdKey('ArrowRight', 1100); ok('freccia tenuta scorre gli elenchi', sel() !== 'Film' && sel() !== 'TV in diretta'); await key(...Array(6).fill('ArrowLeft'), 'ArrowRight', 'ArrowRight', 'Enter', 'Enter'); ok('elenco film', title() === 'Film A' && $('foot').textContent.startsWith('1 / 41'));
+        await key('ArrowRight'); await holdKey('ArrowRight', 1100); ok('freccia tenuta scorre gli elenchi', sel() !== 'Film' && sel() !== 'TV in diretta'); await key(...Array(6).fill('ArrowLeft'), 'ArrowRight', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter'); ok('elenco film', title() === 'Film A' && $('foot').textContent.startsWith('1 / 41'));
         await key('ArrowDown', 'ArrowDown'); ok('cambio pagina', $('foot').textContent.startsWith('15 / 41') && sel() === 'Film <b>13');
         await key('ArrowDown', 'ArrowDown', ...Array(6).fill('ArrowRight'), 'ArrowDown'); ok('ultima riga corta', $('foot').textContent.startsWith('41 / 41'));
         await key('ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'Enter');
@@ -74,7 +80,7 @@ function scenario() {
         time = 300; await key('Backspace'); ok('posizione salvata', store('progress')['movie:39'].t === 300);
         await key('Enter'); v.dispatchEvent(new Event('loadedmetadata')); ok('ripresa', time === 300);
         time = 980; await key('Backspace'); ok('film finito tolto', !store('progress')['movie:39']);
-        await key('Backspace', 'Backspace', 'Backspace', 'Backspace'); await key('ArrowRight', 'Enter', 'Enter', 'ArrowRight', 'Enter');
+        await key('Backspace', 'Backspace', 'Backspace', 'Backspace'); await key('ArrowRight', 'Enter', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter');
         ok('scheda serie', title() === 'Show'); await key('ArrowRight', 'Enter', 'ArrowRight', 'Enter'); ok('episodio', src.endsWith('/series/u/p%261/12.mp4'));
         const at2 = x => { time = x; v.dispatchEvent(new Event('timeupdate')); }, rows = () => [...document.querySelectorAll('.menuRow')].map(x => x.textContent);
         v.dispatchEvent(new Event('loadedmetadata')); at2(20); await holdKey('ArrowRight', 1500); await wait(900); const intro = store('marks')['show:9'];
@@ -100,35 +106,56 @@ function scenario() {
         await key('ArrowRight', 'Enter', 'Enter'); v.dispatchEvent(new Event('loadedmetadata'));
         ok('continua a guardare', src.endsWith('/21.mp4') && time === 200);
         time = 1000; v.dispatchEvent(new Event('ended')); ok('serie finita tolta', !store('progress')['show:9'] && $('foot').textContent === 'Nessun elemento');
-        await key('Backspace', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'Enter', 'Enter', 'ArrowRight', 'Enter'); ok('OK avvia subito la diretta', src.endsWith('/live/u/p%261/1.m3u8'));
+        await key('Backspace', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'Enter', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter'); ok('OK avvia subito la diretta', src.endsWith('/live/u/p%261/1.m3u8'));
         await key('ChUp', 'ChUp'); ok('Canale +', src.endsWith('/3.m3u8')); await key('ChDown', 'ChDown'); ok('Canale -', src.endsWith('/1.m3u8'));
         await key('ArrowUp'); ok('canale successivo', src.endsWith('/2.m3u8'));
         await fail(); ok('errore flusso', !shown('player') && $('msg').textContent.includes('Formato non supportato')); ok('formato non supportato nascosto', !!store('hidden')['live:2'] && $('foot').textContent.startsWith('2 / 3'));
         await key('ArrowRight', 'Enter'); ok('canale 3', src.endsWith('/3.m3u8')); await fail(); ok('canale spento non nascosto', !store('hidden')['live:3'] && $('msg').textContent.includes('HTTP 404'));
         await key('Backspace', 'Backspace', ...Array(5).fill('ArrowRight'), 'Enter', 'ArrowRight');
-        await key('Enter', 'ChUp', 'Yellow'); ok('prova telecomando', $('info').textContent.includes('516 ChannelUp     590 Yellow')); await key('Backspace', 'ArrowRight'); ok('voce per ripristinare', sel().startsWith('Mostra di nuovo')); await key('Enter'); ok('ripristino', !Object.keys(store('hidden')).length);
-        await key('Backspace', ...Array(6).fill('ArrowLeft'), 'Enter');
+        await key('Enter', 'ChUp', 'Yellow'); ok('prova telecomando', $('info').textContent.includes('516 ChannelUp     590 Yellow')); await key('Backspace', 'ArrowRight', 'ArrowRight'); ok('voce per ripristinare', sel().startsWith('Mostra di nuovo')); await key('Enter'); ok('ripristino', !Object.keys(store('hidden')).length);
+        return;
+        }
+        const adult = async () => { await key(...Array(6).fill('ArrowRight'), 'Enter', 'ArrowRight', 'ArrowRight', 'Enter'); const s = sel(); await key('Backspace', ...Array(6).fill('ArrowLeft')); return s; };
+        const openFilms = () => key('ArrowRight', 'ArrowRight', 'Enter'), backHome = () => key('Backspace', 'ArrowLeft', 'ArrowLeft'), texts = () => document.querySelector('#grid').textContent;
+        await openFilms(); ok('categoria per adulti nascosta', !texts().includes('XXX')); await backHome();
+        ok('adulti: visibili', (await adult()).endsWith('visibili')); await openFilms(); ok('categoria per adulti mostrata', texts().includes('XXX'));
+        await key('Enter'); await type('film'); ok('ricerca con adulti', $('foot').textContent.includes('1 / 41')); await key('Backspace', 'Backspace', 'ArrowLeft', 'ArrowLeft');
+        ok('adulti: nascosti', (await adult()).endsWith('nascosti'));
+        const foot = () => $('foot').textContent, none = () => foot().includes('Nessun risultato');
+        await key('ArrowRight', 'Enter', 'Enter'); await type('canale'); ok('ricerca nei canali', title() === 'Cerca: TV in diretta' && foot().startsWith('1 / 3 ')); await key('Backspace', 'Enter'); await type('film'); ok('ricerca nei canali: niente film', none());
+        await key('Backspace', 'Backspace', 'ArrowRight', 'Enter', 'Enter'); await type('film'); ok('ricerca nei film', foot().includes('1 / 39')); await key('Backspace', 'Enter'); await type('canale'); ok('ricerca nei film: niente canali', none());
+        await key('Backspace', 'Backspace', 'ArrowRight', 'Enter', 'Enter'); await type('show'); ok('ricerca nelle serie', first() === 'Show'); await key('Backspace', 'Enter'); await type('film'); ok('ricerca nelle serie: niente film', none());
+        await key('Backspace', 'Backspace', ...Array(3).fill('ArrowLeft'), 'Enter');
         await type('caffe nero'); ok('ricerca generale: accenti e separatore nel titolo', first() === 'Caffè },{ "nero"');
-        await key('Backspace', 'Enter'); await type('film'); ok('ricerca generale: tutti, adulti esclusi', $('foot').textContent.includes('1 / 38'));
+        await key('Backspace', 'Enter'); await type('film'); ok('ricerca generale: tutti, adulti esclusi', $('foot').textContent.includes('1 / 39'));
         await key('Backspace', 'Enter'); await type('la casa di carta'); ok('titolo italiano trova quello inglese', first() === 'Money Heist');
+        await key('Backspace', 'Enter'); await type('fil'); let redraws = 0; const mo = new MutationObserver(l => { redraws += l.some(x => x.removedNodes.length) ? 1 : 0; }); mo.observe($('grid'), { childList: true });
+        await type('m'); mo.disconnect(); ok('stessi risultati: la griglia non si ridisegna', foot().includes('1 / 39') && !redraws);
+        await key('Backspace', 'Enter'); await type('monei'); ok('refuso trovato dopo', first() === 'Money Heist');
         await key('Backspace', 'Enter'); await type('can'); ok('risultati gia dopo 3 lettere', first() === 'Canale 1'); await type('ale 2'); ok('e si restringono', first() === 'Canale 2');
         await key('ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'Enter'); ok('avvio dai risultati', src.endsWith('/2.m3u8'));
         await key('Backspace', 'Backspace'); ok('Indietro torna alla tastiera', !!document.querySelector('.key.sel'));
+        await key('ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'Enter'); time = 5; const now = Date.now; await wait(2300); Date.now = () => now() + 31000; src = ''; await wait(4600); Date.now = now;
+        ok('video fermo senza errore: si ricollega', src.endsWith('/2.m3u8') && shown('player'));
+        Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden;
+        ok('app in secondo piano: video fermato', !shown('player') && title().startsWith('Cerca')); await key('Backspace');
         await key('Backspace', 'Enter'); await type('zzz'); ok('ricerca senza risultati', $('foot').textContent.includes('Nessun risultato'));
         await key('Backspace', ...Array(6).fill('ArrowRight'), 'Enter', 'Enter'); await fetch('/big');
         document.querySelector('[name=pass]').value = 'p&1'; document.querySelector('button').click(); await wait(100); await idle();
+        let tidied = 0; new MutationObserver(l => { tidied += l.filter(x => [...x.removedNodes].some(n => n.tagName === 'IFRAME')).length; }).observe(document.body, { childList: true });
         const t = performance.now(); await key('Enter'); await type('film 85999'); for (let i = 0; i < 300 && /in corso/.test($('foot').textContent); i++) await wait(50);
         ok('ricerca in 86.000 titoli (' + Math.round(performance.now() - t) + ' ms)', first() === 'Grande film 85999' && $('foot').textContent.startsWith('1 / 1 '));
+        ok('memoria ripulita dopo la lettura', tidied >= 3 && !document.querySelector('iframe'));
     })().catch(e => log.push('FAIL ' + e.stack)).then(() => { const r = document.createElement('pre'); r.id = 'R'; r.textContent = log.join('\n'); document.body.appendChild(r); return fetch('/result', { method: 'POST', body: log.join('\n') }); });
 }
-const preset = `${shotHome ? "localStorage.progress=JSON.stringify({a:{item:{key:'a',kind:'movie',title:'Un film qualunque'},t:300,d:1000,ts:1},b:{item:{key:'b',kind:'movie',title:'Secondo film'},t:700,d:1000,ts:2}});" : ''}localStorage.cfg=JSON.stringify({url:location.origin,user:'u',pass:'p&1'});addEventListener('load',()=>${shotHome ? "['ArrowRight']" : "['ArrowRight','ArrowRight','Enter','Enter','ArrowRight']"}.forEach((k,i)=>setTimeout(()=>dispatchEvent(new KeyboardEvent('keydown',{keyCode:{ArrowDown:40,Enter:13,ArrowRight:39}[k]})),300*i+300)));`;
+const preset = `${shotHome ? "localStorage.progress=JSON.stringify({a:{item:{key:'a',kind:'movie',title:'Un film qualunque'},t:300,d:1000,ts:1},b:{item:{key:'b',kind:'movie',title:'Secondo film'},t:700,d:1000,ts:2}});" : ''}localStorage.cfg=JSON.stringify({url:location.origin,user:'u',pass:'p&1'});addEventListener('load',()=>${shotHome ? "['ArrowRight']" : "['ArrowRight','ArrowRight','Enter','ArrowRight','Enter','ArrowRight']"}.forEach((k,i)=>setTimeout(()=>dispatchEvent(new KeyboardEvent('keydown',{keyCode:{ArrowDown:40,Enter:13,ArrowRight:39}[k]})),300*i+300)));`;
 let finish; const result = new Promise(r => { finish = r; });
 const srv = http.createServer((q, s) => {
     const u = new URL(q.url, 'http://x');
     if (u.pathname === '/result') { let b = ''; q.on('data', d => { b += d; }).on('end', () => { s.end(); finish(b); }); return; }
     if (u.pathname === '/player_api.php') { const a = u.searchParams.get('action'); return s.end(JSON.stringify(a === 'get_vod_streams' && big ? BIG : a ? mock[a] : { user_info: { auth: u.searchParams.get('password') === 'p&1' ? 1 : 0 } })); }
     if (u.pathname === '/big') { big = true; return s.end(); }
-    if (u.pathname === '/t.js') return s.end(shot ? preset : `addEventListener('load',${scenario})`);
+    if (u.pathname === '/t.js') return s.end(shot ? preset : `${PART === '2' ? "localStorage.cfg=JSON.stringify({url:location.origin,user:'u',pass:'p&1'});" : ''}addEventListener('load',()=>(${scenario})('${PART}'))`);
     if (u.pathname.startsWith('/live/')) { s.statusCode = u.pathname.endsWith('/3.m3u8') ? 404 : 200; return s.end('#EXTM3U'); }
     const f = new URL('.' + (u.pathname === '/' ? '/index.html' : u.pathname), APP);
     if (!f.href.startsWith(APP.href) || !fs.existsSync(f)) { s.statusCode = 404; return s.end(); }

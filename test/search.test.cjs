@@ -23,4 +23,19 @@ for (const q of ['il padrino', 'interstellar', 'le ali della liberta', 'il gatto
     const n = big.filter(x => m(x)).length;
     console.log(q, '=>', w.Search.translations(q).join(' / '), '| traduzione', Math.round(a), 'ms, 86.000 titoli', Math.round(performance.now() - t), 'ms,', n, 'trovati');
 }
+const l = w.Search.list(); w.Search.add(l, big.slice(0, 9)); w.Search.add(l, big.slice(9)); // in two parts, as it is read
+assert.equal(w.Search.line(l, 85999), big[85999]);
+for (const q of ['padrino', 'gladiatore', 'godfahter', 'spiderman', 'dune', 'intersteller', 'strnager', 'avatra', 'up', 'it', 'the lord rings', 'casa carta', 'star wars 4', '2012']) {
+    let t = performance.now(); const m = w.Search.matcher(q), found = new Set(w.Search.find(l, m.words, 0).filter(i => m(w.Search.line(l, i)))), a = performance.now() - t;
+    if (m.typos) for (let i = 0; (i = w.Search.next(l, m.maybe, i)) < big.length; i++) if (!found.has(i) && m.typos(big[i])) found.add(i);
+    const all = big.flatMap((x, i) => m(x) ? [i] : []);
+    assert.deepEqual([...found].sort((x, y) => x - y), all, 'stessi risultati del confronto uno a uno: ' + q);
+    console.log(q, '=> primi risultati', Math.round(a), 'ms');
+}
 console.log('ricerca: ok');
+{ // the same titles in one block or in many give the same answers
+    const S = w.Search, one = S.list(), many = S.list(); S.add(one, catalog); catalog.forEach(x => S.add(many, [x])); S.add(many, []);
+    const re = S.matcher('godfahter').maybe, all = l => { const r = []; for (let i = 0; (i = S.next(l, re, i)) < catalog.length; i++) r.push(i); return r.join(); };
+    catalog.forEach((_, i) => { assert.equal(S.line(many, i), S.line(one, i)); assert.equal(S.find(many, ['the', 'padrino', 'it'], i).sort().join(), S.find(one, ['the', 'padrino', 'it'], i).sort().join()); });
+    assert.ok(all(one)); assert.equal(all(many), all(one));
+}

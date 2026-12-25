@@ -44,6 +44,17 @@
     return { key: 'movie:' + r.stream_id, kind: 'movie', id: r.stream_id, ext: r.container_extension || 'mp4', title: r.name, img: r.stream_icon };
   }
 
+  // Servers often leave is_adult at 0: the category name is what tells.
+  var ADULT = /\b(adult[oi]?|adults|xxx|porn\w*|erotic\w*|sex\w*)\b|\b18\s*\+|\+\s*18\b/i, showAdult = load('adult', false), adultCats = {}; // adultCats: kind -> { category id: 1 }
+  function learnAdult(kind, cats) {
+    var ids = adultCats[kind] = {};
+    arr(cats).forEach(function (c) { if (ADULT.test(c.category_name)) { ids[c.category_id] = 1; } });
+  }
+  function allowed(kind, r) {
+    var ids = adultCats[kind] || {};
+    return showAdult || !(String(r.is_adult) === '1' || ids[r.category_id] || arr(r.category_ids).some(function (id) { return ids[id]; }));
+  }
+
   /* ---------- Paged view: every browsing screen is one of these ---------- */
 
   // view: { title, info, img, entries: [{ label, img, item, icon, bar, ok }], posters, logos, note, refresh }
@@ -58,6 +69,7 @@
     v.sel = Math.max(0, Math.min(v.sel, v.entries.length - 1));
     n = perPage(v);
     v.first = Math.floor(v.sel / n) * n;
+    clearGrid();
     $('title').textContent = v.title;
     $('info').textContent = v.info || '';
     $('cover').style.display = v.img ? 'block' : 'none';
@@ -65,7 +77,6 @@
     if (v.img) { cover($('cover'), v.img); }
     $('browse').className = v.search ? 'searching' : '';
     if (v.search) { drawKeys(v); }
-    $('grid').textContent = '';
     fill(v);
     mark();
   }
@@ -84,9 +95,16 @@
     d.textContent = text || '';
     return d;
   }
+  var pics = []; // covers asked for the current page
+  function clearGrid() { // also drops the downloads still running: fast scrolling would queue hundreds of them
+    pics.forEach(function (img) { img.onload = img.onerror = null; if (!img.complete) { img.removeAttribute('src'); } });
+    pics = [];
+    $('grid').textContent = '';
+  }
   function cover(box, url) { // shows the picture once loaded; without one the initial stays visible
     var img = new Image();
     if (!/^https?:/.test(url || '')) { return; }
+    pics.push(img);
     img.onload = function () { box.style.backgroundImage = 'url("' + img.src.replace(/"/g, '%22') + '")'; box.classList.add('loaded'); };
     img.onerror = function () { // the TV does not trust recent certificate authorities (Let's Encrypt): retry without TLS
       if (/^https:/.test(img.src)) { img.src = img.src.replace(/^https:/, 'http:'); }
@@ -190,6 +208,12 @@
           v.entries = [{ label: 'Cambia accesso', ok: login }, { label: 'Prova telecomando', ok: function () {
             push({ title: 'Prova telecomando', keyTest: true, info: 'Premi i tasti da provare: qui compare il codice di quelli che il televisore passa all\'app.\nIndietro per uscire.\n', note: ' ', entries: [] });
           } }];
+          v.entries.push({ label: 'Contenuti per adulti: ' + (showAdult ? 'visibili' : 'nascosti'), ok: function () {
+            showAdult = !showAdult;
+            save('adult', showAdult);
+            dropIndex();
+            render();
+          } });
           if (n) { v.entries.push({ label: 'Mostra di nuovo i nascosti (' + n + ')', ok: function () { hidden = {}; save('hidden', hidden); render(); } }); }
         } });
       } }
@@ -205,150 +229,222 @@
   /* ---------- Search in the whole catalogue ---------- */
 
   // The film list can exceed 30 MB: it is read in chunks, keeping one short line per title, so it never sits in memory whole.
-  var index = {}, loaded = {}, loader = null, matchTimer; // index: kind -> lines, kept until the app closes
-  var LISTS = [['live', 'get_live_streams'], ['series', 'get_series'], ['movie', 'get_vod_streams']];
+  var index = {}, loaded = {}, loader = null, matchTimer; // index: kind -> { rows, words }, kept until the app closes
+  var LISTS = [['live', 'get_live_streams', 'get_live_categories'], ['series', 'get_series', 'get_series_categories'], ['movie', 'get_vod_streams', 'get_vod_categories']];
+  var section = ''; // the only kind to search, empty for the whole catalogue
+  function wanted() { return LISTS.filter(function (l) { return !section || l[0] === section; }); }
 
   function toLine(kind, r) {
     var it = toItem(kind, r);
-    return [it.id, it.ext || '', it.img || '', String(it.title || '').replace(/\t/g, ' '), Search.tokens(it.title).join(' ')].join('\t'); // last: words, ready for matching
+    return [it.id, it.ext || '', it.img || '', String(it.title || '').replace(/\t/g, ' ')].join('\t');
   }
   function fromLine(kind, line) {
     var f = line.split('\t');
     return toItem(kind, { stream_id: f[0], series_id: f[0], container_extension: f[1], stream_icon: f[2], cover: f[2], name: f[3] });
   }
+  // Reading the lists leaves over 200 MB of garbage that the TV does not collect while idle. Closing a document makes the engine
+  // collect a few seconds later: measured on the TV, 256 -> 26 MB.
+  var tidied = 0;
+  function tidy(now) {
+    var f;
+    if (!now && Date.now() - tidied < 2000) { return; }
+    tidied = Date.now();
+    f = document.createElement('iframe');
+    f.style.display = 'none';
+    document.body.appendChild(f);
+    document.body.removeChild(f);
+  }
+  function readCategories(kind, action, done) { // returns the function that stops it
+    var x;
+    try { x = new XMLHttpRequest({ mozSystem: true }); } catch (e) { x = new XMLHttpRequest(); }
+    x.open('GET', cfg.url + '/player_api.php?username=' + encodeURIComponent(cfg.user) + '&password=' + encodeURIComponent(cfg.pass) + '&action=' + action);
+    x.timeout = 20000;
+    x.onloadend = function () {
+      var cats = null;
+      try { cats = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200 && Array.isArray(cats)) { learnAdult(kind, cats); done(true); } else { done(false); }
+    };
+    x.send();
+    return function () { x.onloadend = null; x.abort(); };
+  }
   function readList(kind, action, onLines, done) { // returns the function that stops it
-    var x, tail = '', seen = 0, chunked;
+    var x, tail = '', seen = 0, chunked, parts = [], next = 0, held = '', lines = [], flushed = Date.now(), ended = false, status, timer = null;
     try { x = new XMLHttpRequest({ mozSystem: true }); } catch (e) { x = new XMLHttpRequest(); }
     x.open('GET', cfg.url + '/player_api.php?username=' + encodeURIComponent(cfg.user) + '&password=' + encodeURIComponent(cfg.pass) + '&action=' + action);
     try { x.responseType = 'moz-chunked-text'; } catch (e) {}
     chunked = x.responseType === 'moz-chunked-text';
     function take(last) {
-      var text = chunked ? (last ? '' : x.response || '') : x.responseText.slice(seen), parts, lines = [], held = '';
+      var text = chunked ? (last ? '' : x.response || '') : x.responseText.slice(seen), more;
       if (!chunked) { seen += text.length; }
-      parts = (tail + text).split(/\},\s*\{/);
-      tail = last ? '' : parts.pop();
-      parts.forEach(function (p) {
-        var body = (held ? held + '},{' : '') + p.replace(/^\s*\[\s*\{/, '').replace(/\}\s*\]\s*$/, ''), r;
-        try { r = JSON.parse('{' + body + '}'); held = ''; } catch (e) { held = body.length < 100000 ? body : ''; return; } // separator inside a text: glue to the next part
-        if (String(r.is_adult) !== '1' && (r.stream_id !== undefined || r.series_id !== undefined)) { lines.push(toLine(kind, r)); }
-      });
-      if (held && !last) { tail = held + '},{' + tail; }
-      onLines(lines);
+      more = (tail + text).split(/\},\s*\{/);
+      tail = last ? '' : more.pop();
+      parts = parts.slice(next).concat(more); next = 0;
+      if (timer === null) { timer = setTimeout(parse, 0); }
+    }
+    function parse() { // in short steps, so the remote keeps answering
+      var until = Date.now() + 40, body, r;
+      timer = null;
+      while (next < parts.length && Date.now() < until) {
+        body = (held ? held + '},{' : '') + parts[next++].replace(/^\s*\[\s*\{/, '').replace(/\}\s*\]\s*$/, '');
+        try { r = JSON.parse('{' + body + '}'); held = ''; } catch (e) { held = body.length < 100000 ? body : ''; continue; } // separator inside a text: glue to the next part
+        if ((r.stream_id !== undefined || r.series_id !== undefined) && allowed(kind, r)) { lines.push(toLine(kind, r)); }
+      }
+      if (next < parts.length) { timer = setTimeout(parse, 0); }
+      else { parts = []; next = 0; }
+      if (lines.length > 2000 || (lines.length && Date.now() - flushed > 1000) || (ended && !parts.length)) { onLines(lines); lines = []; flushed = Date.now(); tidy(); }
+      if (ended && !parts.length) { done(status === 200); tidy(true); }
     }
     x.onprogress = function () { take(false); };
-    x.onload = function () { take(true); done(x.status === 200); };
-    x.onerror = function () { done(false); };
+    x.onload = function () { ended = true; status = x.status; take(true); };
+    x.timeout = 120000; // a stuck server must not hold the connection for ever
+    x.onerror = x.ontimeout = function () { clearTimeout(timer); done(false); };
     x.send();
-    return function () { x.onprogress = x.onload = x.onerror = null; x.abort(); };
+    return function () { x.onprogress = x.onload = x.onerror = x.ontimeout = null; x.abort(); clearTimeout(timer); };
+  }
+  function source(items) { return extend({ rows: [], words: Search.list() }, items, items.map(function (it) { return it.title; })); }
+  function extend(src, rows, titles) {
+    rows.forEach(function (r) { src.rows.push(r); });
+    Search.add(src.words, titles);
+    return src;
   }
   function loadIndex() { // one list after the other, smallest first
-    var next = LISTS.filter(function (l) { return !loaded[l[0]]; })[0], kind, job;
+    var next = wanted().filter(function (l) { return !loaded[l[0]]; })[0], kind, job;
     if (loader || !next) { return; }
     kind = next[0];
-    index[kind] = [];
-    forget(kind);
-    job = loader = { stop: readList(kind, next[1], function (more) {
-      more.forEach(function (l) { index[kind].push(l); });
-      matchMore();
-    }, function (ok) {
+    index[kind] = source([]);
+    function finish(ok) {
       if (loader !== job) { return; }
       loader = null;
       loaded[kind] = ok ? 'ok' : 'failed'; // a failed list is asked again when the search is reopened
+      if (searchView()) { searchView().resort = true; } // the list is complete: best matches first, once
       loadIndex();
       matchMore();
-    }) };
+    }
+    job = loader = { kind: kind };
+    job.stop = readCategories(kind, next[2], function (ok) { // first: they tell which titles to leave out
+      if (!ok) { finish(false); return; }
+      job.stop = readList(kind, next[1], function (more) {
+        extend(index[kind], more, more.map(function (l) { return l.slice(l.lastIndexOf('\t') + 1); }));
+        matchMore();
+      }, finish);
+    });
   }
   function stopSearch() {
-    if (loader) { loader.stop(); loader = null; }
-    clearTimeout(matchTimer);
+    if (loader) { loader.stop(); delete index[loader.kind]; loader = null; tidy(true); }
   }
+  function dropIndex() { stopSearch(); index = {}; loaded = {}; tidy(true); }
 
   /* ---------- Search screen: own keyboard, because the TV one takes all the keys while it is open ---------- */
 
   var KEYS = 'abcdefghijklmnopqrstuvwxyz0123456789'.split('').concat(['Spazio', 'Cancella', 'Svuota']); // 6 per row, the last three are double
   function searchView() { return stack.filter(function (v) { return v.search; }).pop(); }
 
-  function openSearch(title, items) { // items: search only there; otherwise in the whole catalogue
+  function openSearch(title, items, kind) { // items: search only there; kind: in that whole section; otherwise in the whole catalogue
+    if (!items) {
+      section = kind || '';
+      if (kind && loader && loader.kind !== kind) { stopSearch(); } // do not wait for another section's list
+    }
     LISTS.forEach(function (l) { if (loaded[l[0]] === 'failed') { loaded[l[0]] = ''; } });
-    push({ title: title, search: true, posters: true, zone: 'keys', key: 0, q: '', items: items, found: [], list: [], taken: 0, pos: {}, entries: [], refresh: function (v) {
-      var ready = v.q.trim().length > 1, live, seen = {};
-      function unique(f) { // the same title is often listed in several categories
-        var k = f.it.kind + Search.norm(f.it.title).replace(/\s+/g, ' ');
-        if (seen[k]) { return false; }
-        seen[k] = 1;
-        return true;
-      }
-      if (v.zone === 'keys') { // best matches first; while browsing the results the order stays put
-        v.list = v.found.slice().sort(function (a, b) { return b.s - a.s; }).filter(unique).map(function (f) { return f.it; });
-      } else { v.list = v.list.concat(v.found.slice(v.taken).map(function (f) { return f.it; })); }
-      v.taken = v.found.length;
+    var view = { title: title, search: true, posters: true, zone: 'keys', key: 0, q: '', items: items && source(items), list: [], entries: [], refresh: function (v) {
+      var live;
+      if (!v.pending) { arrange(v); }
       live = v.list.filter(function (it) { return it.kind === 'live'; });
       v.entries = v.list.filter(function (it) { return !hidden[it.key]; }).map(function (it) { return entry(it, live); });
-      v.note = !ready ? 'Scrivi almeno 2 lettere' : v.busy || (!items && loader) ? 'Ricerca in corso...'
-        : !items && LISTS.some(function (l) { return loaded[l[0]] !== 'ok'; }) ? 'Ricerca incompleta' : v.found.length ? '' : 'Nessun risultato';
-    } });
+      v.note = v.q.trim().length < 2 ? 'Scrivi almeno 2 lettere' : v.busy || (!items && loader) ? 'Ricerca in corso...'
+        : !items && wanted().some(function (l) { return loaded[l[0]] !== 'ok'; }) ? 'Ricerca incompleta' : v.list.length ? '' : 'Nessun risultato';
+    } };
+    restart(view);
+    push(view);
     if (!items) { loadIndex(); }
   }
-  function forget(kind) { // the list is being read again
-    var v = searchView();
-    if (!v) { return; }
-    v.pos[kind] = 0;
-    v.found = v.found.filter(function (f) { return f.it.kind !== (kind === 'series' ? 'show' : kind); });
+  // found: { kind, i, s }, taken: how many are already in list, the items shown. New results go below, so what is on screen stays put;
+  // everything is sorted again only for a new query, or when a list has just been read and the user is still on the keyboard.
+  function restart(v) { v.found = []; v.taken = 0; v.pos = {}; v.typoPos = {}; v.queue = []; v.next = 0; v.hit = {}; v.typos = []; v.test = null; v.pending = true; }
+  function sourceOf(v, kind) { return v.items || index[kind]; }
+  function arrange(v) {
+    var fresh = v.resort && v.zone === 'keys', add;
+    if (fresh) { v.list = []; v.seen = {}; v.taken = 0; v.resort = false; }
+    add = v.found.slice(v.taken).sort(function (a, b) { return b.s - a.s; });
     v.taken = v.found.length;
+    add.forEach(function (f) {
+      var src = sourceOf(v, f.kind), it, k;
+      if (v.list.length >= 300 || !src) { return; }
+      it = v.items ? src.rows[f.i] : fromLine(f.kind, src.rows[f.i]);
+      k = it.kind + Search.norm(it.title).replace(/\s+/g, ' '); // the same title is often listed in several categories
+      if (!v.seen[k]) { v.seen[k] = 1; v.list.push(it); }
+    });
   }
   function typed(v, q) {
+    restart(v);
     v.q = q;
-    v.found = []; v.pos = {}; v.taken = 0; v.sel = 0;
     v.busy = q.trim().length > 1;
-    v.test = null;
+    if (!v.busy) { v.list = []; }
     drawKeys(v);
     if (!v.items) { loadIndex(); }
     clearTimeout(matchTimer);
-    matchTimer = setTimeout(matchMore, 250); // wait for a pause in typing
+    matchTimer = setTimeout(matchMore, 250); // wait for a pause in typing; the previous results stay until the new ones are ready
     showFound(v);
   }
-  function matchMore() { // in steps, so the remote keeps answering
-    var v = searchView(), test, more = false;
+  function matchMore() { // in short steps, so the remote keeps answering
+    var v = searchView(), until = Date.now() + 30, kinds, f, more = false;
     clearTimeout(matchTimer);
-    if (!v) { return; }
-    if (v.q.trim().length > 1) {
-      test = v.test = v.test || Search.matcher(v.q.trim());
-      if (v.items) {
-        v.found = v.items.map(function (it) { return { it: it, s: test(Search.tokens(it.title).join(' ')) }; }).filter(function (f) { return f.s; });
-      } else {
-        LISTS.forEach(function (l) {
-          var kind = l[0], lines = index[kind] || [], from = v.pos[kind] || 0, to = Math.min(lines.length, from + 1500), s;
-          if (more) { return; }
-          for (; from < to; from++) {
-            s = test(lines[from].slice(lines[from].lastIndexOf('\t') + 1));
-            if (s) { v.found.push({ it: fromLine(kind, lines[from]), s: s }); }
-          }
-          v.pos[kind] = to;
-          more = to < lines.length;
-        });
-        if (v.zone === 'keys' && v.found.length > 900) { v.found = v.found.sort(function (a, b) { return b.s - a.s; }).slice(0, 300); }
-      }
+    if (!v || v.q.trim().length < 2) { return; }
+    if (playing) { matchTimer = setTimeout(matchMore, 1000); return; } // leave the processor to the video
+    v.test = v.test || Search.matcher(v.q.trim());
+    kinds = v.items ? ['items'] : wanted().map(function (l) { return l[0]; }).filter(function (k) { return index[k]; });
+    kinds.forEach(function (kind) {
+      var src = sourceOf(v, kind);
+      Search.find(src.words, v.test.words, v.pos[kind] || 0).forEach(function (i) { v.queue.push({ kind: kind, i: i }); });
+      v.pos[kind] = src.rows.length;
+    });
+    while (v.next < v.queue.length && Date.now() < until) {
+      f = v.queue[v.next++];
+      f.s = sourceOf(v, f.kind) ? v.test(Search.line(sourceOf(v, f.kind).words, f.i)) : 0;
+      if (f.s) { v.found.push(f); v.hit[f.kind + f.i] = 1; }
     }
-    v.busy = more;
+    if (v.next < v.queue.length) { matchTimer = setTimeout(matchMore, 0); return; }
+    v.queue = []; v.next = 0;
+    if (v.pending) { // first complete answer to this query
+      v.pending = false;
+      v.zone = 'keys'; v.resort = true; v.sel = v.first = 0;
+      drawKeys(v);
+      v.busy = !!v.test.typos;
+      showFound(v);
+    }
+    if (v.test.typos) {
+      kinds.forEach(function (kind) {
+        var src = sourceOf(v, kind), i = v.typoPos[kind] || 0, s;
+        while (i < src.rows.length && Date.now() < until && (i = Search.next(src.words, v.test.maybe, i)) < src.rows.length) {
+          s = v.hit[kind + i] ? 0 : v.test.typos(Search.line(src.words, i));
+          if (s) { v.typos.push({ kind: kind, i: i, s: s }); }
+          i++;
+        }
+        v.typoPos[kind] = i;
+        more = more || i < src.rows.length;
+      });
+    }
+    if (more) { matchTimer = setTimeout(matchMore, 0); return; }
+    v.found = v.found.concat(v.typos); v.typos = [];
+    v.busy = false;
     showFound(v);
-    if (more) { matchTimer = setTimeout(matchMore, 0); }
   }
   function showFound(v) {
     var before, after;
-    function page() { return v.entries.slice(v.first, v.first + perPage(v)).map(function (e) { return e.item.key; }).join(); }
+    function page() { return v.entries.slice(v.first, v.first + perPage(v)).map(function (e) { return e.item.key + ' '; }).join(''); }
     if (top() !== v || playing || form) { return; }
     before = page();
     v.refresh(v);
     v.sel = Math.max(0, Math.min(v.sel, v.entries.length - 1));
     after = page();
-    if (after.indexOf(before) !== 0 || !before) { $('grid').textContent = ''; } // keep the covers already on screen
+    if (after.indexOf(before) !== 0 || !before) { clearGrid(); } // keep the covers already on screen
     fill(v);
     mark();
   }
   function drawKeys(v) {
     $('query').textContent = v.q || 'Scrivi un titolo';
-    $('keys').textContent = '';
-    KEYS.forEach(function (k, i) { $('keys').appendChild(el('div', 'key' + (k.length > 1 ? ' wide' : '') + (v.zone === 'keys' && i === v.key ? ' sel' : ''), k)); });
+    var box = $('keys'), i;
+    if (!box.firstChild) { KEYS.forEach(function (k) { box.appendChild(el('div', 'key' + (k.length > 1 ? ' wide' : ''), k)); }); }
+    for (i = 0; i < KEYS.length; i++) { box.childNodes[i].classList.toggle('sel', v.zone === 'keys' && i === v.key); } // rebuilding them all repaints the whole keyboard
   }
   function searchKey(k, v) { // returns false when the results grid should handle the key
     var i = v.key, row = Math.floor(i / 6);
@@ -380,13 +476,15 @@
 
   function categories(title, kind, catAction, listAction) {
     api(catAction, '', function (cats) {
-      push({ title: title, entries: arr(cats).map(function (c) {
+      var search = { label: 'Cerca in tutta la sezione', ok: function () { openSearch('Cerca: ' + title, null, kind); } };
+      learnAdult(kind, cats);
+      push({ title: title, entries: [search].concat(arr(cats).filter(function (c) { return showAdult || !adultCats[kind][c.category_id]; }).map(function (c) {
         return { label: c.category_name, ok: function () {
           api(listAction, '&category_id=' + encodeURIComponent(c.category_id), function (list) {
-            itemList(c.category_name, arr(list).map(function (r) { return toItem(kind, r); }));
+            itemList(c.category_name, arr(list).filter(function (r) { return allowed(kind, r); }).map(function (r) { return toItem(kind, r); }));
           });
         } };
-      }) });
+      })) });
     });
   }
 
@@ -508,7 +606,7 @@
         if (!d.user_info || String(d.user_info.auth) !== '1') { flash('Utente o password non validi'); return; }
         if (cfg && (cfg.url !== r.url || cfg.user !== r.user)) { favs = {}; progress = {}; watched = {}; marks = {}; save('watched', watched); save('marks', marks); save('favs', favs); save('progress', progress); } // ids belong to the old server
         cfg = r;
-        stopSearch(); index = {}; loaded = {};
+        dropIndex(); adultCats = {};
         save('cfg', cfg);
         closeForm();
         home();
@@ -757,9 +855,21 @@
     next = p.show && neighbour(1);
     if (next) { play(next, { queue: p.queue, show: p.show }); } else { p.at = 1; stop(); } // p.at: already recorded as finished
   });
-  video.addEventListener('error', function () {
+  video.addEventListener('error', function () { if (playing && video.error) { broken(); } });
+  setInterval(function () { // without network the video stops with no error at all: treat 30 s without progress as one
+    var p = playing, t = video.currentTime;
+    if (!p || video.paused || seekTo !== null || p.last !== t) { if (p) { p.last = t; p.lastAt = Date.now(); } return; }
+    if (Date.now() - p.lastAt > 30000) { p.lastAt = Date.now(); p.stalled = true; broken(); }
+  }, 2000);
+  // In the background (HOME or TV key) nothing must keep using memory and network.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { return; }
+    if (playing) { stop(); }
+    dropIndex();
+    if (top() && top().search) { showFound(top()); }
+  });
+  function broken() {
     var p = playing, live;
-    if (!p || !video.error) { return; }
     live = p.item.kind === 'live';
     if (p.tries < 2) { // often the server has not released the previous connection yet
       p.tries++;
@@ -768,6 +878,7 @@
       flash('Nuovo tentativo...', true);
       setTimeout(function () {
         if (playing !== p) { return; }
+        p.lastAt = Date.now();
         p.at = live ? 0 : p.good;
         start('Nuovo tentativo...');
       }, p.tries * 2000);
@@ -778,7 +889,7 @@
     stop();
     flash('Riproduzione non riuscita, controllo il motivo...', true);
     setTimeout(function () { explain(p); }, 1000);
-  });
+  }
   // An offline stream gives the same error as an unsupported format: only hide what the server delivers and never played.
   function explain(p) {
     var x, it = p.item;
@@ -787,13 +898,14 @@
     function tell(status) {
       if (playing || form) { return; }
       if (status !== 200) { flash('Il server non fornisce il video' + (status ? ' (HTTP ' + status + ')' : '') + ': riprova tra poco'); return; }
-      if (p.started || p.show || progress[it.key]) { flash('Riproduzione interrotta: riprova tra poco'); return; }
+      if (p.started || p.stalled || p.show || progress[it.key]) { flash('Riproduzione interrotta: riprova tra poco'); return; }
       hidden[it.key] = 1;
       save('hidden', hidden);
       render();
       flash('Formato non supportato: nascosto dagli elenchi');
     }
     x.open('GET', streamUrl(it));
+    x.timeout = 15000;
     x.onreadystatechange = function () {
       var status = x.status;
       if (x.readyState < 2) { return; }

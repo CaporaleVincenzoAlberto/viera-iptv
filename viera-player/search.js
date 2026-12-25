@@ -2,10 +2,11 @@
 var Search = (function () {
   'use strict';
   var ROMAN = { ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9', x: '10' };
-  var NOISE = set('8k 4k uhd fhd hd sd hevc x265 x264 h264 h265 1080p 720p 2160p multi sub subs ita eng dual vost');
+  var NOISE = '8k 4k uhd fhd hd sd hevc x265 x264 h264 h265 1080p 720p 2160p multi sub subs ita eng dual vost';
+  var SPECIAL = new RegExp(' (?:(' + Object.keys(ROMAN).join('|') + ')|' + NOISE.replace(/ /g, '|') + ')(?= )', 'g');
   var STOP = set('il lo la i gli le un uno una the a an of di del della dei e and de el l');
   var ACCENTS = { a: /[\u00e0-\u00e5]/g, c: /\u00e7/g, e: /[\u00e8-\u00eb]/g, i: /[\u00ec-\u00ef]/g, n: /\u00f1/g, o: /[\u00f2-\u00f6]/g, u: /[\u00f9-\u00fc]/g };
-  var pairs = null; // [Italian, English] normalised, built at the first search
+  var pairs = null; // [Italian, English] lists, built at the first search
 
   function set(words) { var o = {}; words.split(' ').forEach(function (w) { o[w] = 1; }); return o; }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
@@ -14,10 +15,12 @@ var Search = (function () {
     if (/[\u00e0-\u00ff]/.test(r)) { Object.keys(ACCENTS).forEach(function (k) { r = r.replace(ACCENTS[k], k); }); }
     return r;
   }
-  function tokens(s) {
-    return norm(s).replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
-      .filter(function (t) { return t && !has(NOISE, t); }).map(function (t) { return has(ROMAN, t) ? ROMAN[t] : t; });
+  // One title per line -> the same lines as " word word \n". Whole blocks at once: title by title it takes 0.12 ms each on the TV.
+  function normLines(titles) {
+    return norm(' ' + titles.map(function (t) { return String(t || '').replace(/\n/g, ' '); }).join(' \n ') + ' \n')
+      .replace(/[^a-z0-9\n]+/g, ' ').replace(SPECIAL, function (all, roman) { return roman ? ' ' + ROMAN[roman] : ''; });
   }
+  function tokens(s) { return normLines([s]).trim().split(' ').filter(Boolean); }
   function queryTokens(s) { // drops articles unless there is nothing else ("It" stays searchable)
     var t = tokens(s), m = t.filter(function (w) { return !has(STOP, w); });
     return m.length ? m : t;
@@ -69,34 +72,93 @@ var Search = (function () {
     if (text.lastIndexOf(' ' + qt.join(' ') + ' ', 0) === 0) { s += 1; }
     return s - Math.min(title.split(' ').length, 12) * 0.02;
   }
+  // Many titles in one text: a native indexOf over all of them is far cheaper than testing them one by one.
+  // One block per add(): a single growing text would be copied whole at every step.
+  function list() { return { blocks: [], n: 0 }; }
+  function add(l, titles) {
+    var text, starts = [0], from = 0, to;
+    if (!titles.length) { return; }
+    text = normLines(titles);
+    while ((to = text.indexOf('\n', from)) >= 0) { from = to + 1; starts.push(from); }
+    l.blocks.push({ text: text, starts: starts, first: l.n });
+    l.n += titles.length;
+  }
+  function blocksFrom(l, i) { return l.blocks.filter(function (b) { return b.first + b.starts.length - 1 > i; }); }
+  function line(l, i) {
+    var b = blocksFrom(l, i)[0];
+    return b.text.slice(b.starts[i - b.first] + 1, b.starts[i - b.first + 1] - 2);
+  }
+  function find(l, words, from) { // titles, from the given one on, holding at least one of the words as score() wants it
+    var out = [], seen = {};
+    blocksFrom(l, from).forEach(function (b) {
+      words.forEach(function (q) {
+        var needle = q.length >= 4 ? q : ' ' + q, i = Math.max(0, from - b.first), at = b.text.indexOf(needle, b.starts[i]);
+        while (at >= 0) {
+          while (b.starts[i + 1] <= at) { i++; }
+          if (!seen[b.first + i]) { seen[b.first + i] = 1; out.push(b.first + i); }
+          at = b.text.indexOf(needle, b.starts[i + 1]);
+        }
+      });
+    });
+    return out;
+  }
+  function maybeTypo(q) { // text that typoScore() could accept: a word alike in length and first or second letter, or q written with spaces
+    var n = q.length;
+    return new RegExp(' (?:' + q.charAt(0) + '[a-z0-9]{' + (n - 3) + '}|[a-z0-9]' + q.charAt(1) + '[a-z0-9]{' + (n - 4) + '})|' + q.split('').join(' ?'), 'g');
+  }
+  function next(l, re, from) { // first title from the given one on that matches, or the number of titles
+    var rest = blocksFrom(l, from), n, b, lo, hi, m, mid;
+    for (n = 0; n < rest.length; n++) {
+      b = rest[n]; lo = Math.max(0, from - b.first); hi = b.starts.length - 1;
+      re.lastIndex = b.starts[lo];
+      m = re.exec(b.text);
+      if (!m) { continue; }
+      while (hi - lo > 1) { mid = (lo + hi) >> 1; if (b.starts[mid] <= m.index) { lo = mid; } else { hi = mid; } }
+      return b.first + lo;
+    }
+    return l.n;
+  }
   // The same title in the other language, for the best known films and series that match well.
   function translations(text) {
-    var qt = queryTokens(text), out = [], exact = tokens(text).join(' ');
+    var qt = queryTokens(text), out = [], exact = tokens(text).join(' '), s;
     if (qt.join('').length < 4) { return []; }
-    if (!pairs) { pairs = (window.TITLES || '').split('\n').map(function (l) { return l.split('|').map(function (t) { return tokens(t).join(' '); }); }); }
-    pairs.forEach(function (p, i) {
-      [0, 1].forEach(function (side) {
-        var s;
-        if (!p[1 - side] || !p[side]) { return; }
-        s = score(qt, p[side], false);
-        if (s >= 2.4) { out.push([s + (p[side] === exact ? 5 : 0) - i / 6000, p[1 - side]]); }
+    if (!pairs) {
+      pairs = [list(), list()];
+      s = (window.TITLES || '').split('\n').map(function (l) { return l.split('|'); });
+      [0, 1].forEach(function (side) { add(pairs[side], s.map(function (p) { return p[side] || ''; })); });
+    }
+    [0, 1].forEach(function (side) {
+      find(pairs[side], qt, 0).forEach(function (i) {
+        var title = line(pairs[side], i), other = line(pairs[1 - side], i);
+        s = other ? score(qt, title, false) : 0;
+        if (s >= 2.4) { out.push([s + (title === exact ? 5 : 0) - i / 6000, other]); }
       });
     });
     return out.sort(function (a, b) { return b[0] - a[0]; }).slice(0, 4).map(function (x) { return x[1]; });
   }
   // Returns a function: title words (tokens joined by a space) -> score, 0 when it does not match.
   function matcher(text) {
-    var seen = {}, queries = [text].concat(translations(text)).map(queryTokens).filter(function (q) {
+    var seen = {}, test, queries = [text].concat(translations(text)).map(queryTokens).filter(function (q) {
       var k = q.join(' ');
       if (!k || has(seen, k)) { return false; }
       seen[k] = 1;
       return true;
     });
-    return function (title) {
+    test = function (title) {
       var best = 0;
       queries.forEach(function (q, i) { best = Math.max(best, score(q, title, !i) * (i ? 0.95 : 1)); });
       return best >= 1 ? best : 0;
     };
+    // find() with these gives every match, except the typos of a single word. A translation may miss 40% of its words: enough of the longest ones will do.
+    test.words = Array.prototype.concat.apply([], queries.map(function (q, i) {
+      return i ? q.slice().sort(function (a, b) { return b.length - a.length; }).slice(0, Math.floor(q.length * 0.4) + 1) : q;
+    }));
+    test.typos = queries.length && queries[0].length === 1 && queries[0][0].length >= 4 ? function (title) { // for the titles find() left out
+      var s = score(queries[0], title, true);
+      return s >= 1 ? s : 0;
+    } : null;
+    if (test.typos) { test.maybe = maybeTypo(queries[0][0]); }
+    return test;
   }
-  return { norm: norm, tokens: tokens, matcher: matcher, translations: translations };
+  return { norm: norm, tokens: tokens, matcher: matcher, list: list, add: add, line: line, find: find, next: next, translations: translations };
 }());

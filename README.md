@@ -3,7 +3,7 @@
 Lettore IPTV leggero per i televisori Panasonic con Firefox OS / My Home Screen 2.0 (motore Firefox 34).
 Si collega al server compatibile Xtream indicato dall'utente. **Non include né fornisce canali, film o abbonamenti.**
 
-Funzioni: diretta, film e serie per categoria, ricerca mentre scrivi (refusi, titoli italiani e inglesi), preferiti, ripresa della visione, episodio successivo.
+Funzioni: diretta, film e serie per categoria, ricerca mentre scrivi in tutto il catalogo, in una sezione o in una categoria (refusi, titoli italiani e inglesi), preferiti, ripresa della visione, episodio successivo.
 
 ## Installazione (PC Windows con Node.js 22, stessa rete del televisore)
 
@@ -19,6 +19,8 @@ Disinstallazione: `node deploy.mjs <ip> viera-player --uninstall`.
 Frecce e OK per navigare, Indietro per tornare. OK su un canale o un film lo avvia subito, riprendendo dal punto salvato.
 GIALLO aggiunge o toglie dai preferiti, BLU apre la scheda, VERDE segna come visto o non visto.
 Nel video: sinistra/destra saltano con anteprima della scena e accelerano tenendo premuto; OK pausa, giù apre le opzioni. Nelle serie compaiono Salta sigla, Salta riepilogo e Prossimo episodio: OK conferma, Indietro nasconde; Canale +/− passa all'episodio successivo o precedente. In diretta su/giù e Canale +/− cambiano canale.
+
+In Account, «Contenuti per adulti» nasconde (impostazione iniziale) o mostra le categorie per adulti, riconosciute dal nome, e i loro titoli negli elenchi e nella ricerca.
 
 ## Limiti
 
