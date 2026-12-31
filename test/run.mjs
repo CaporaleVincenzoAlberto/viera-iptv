@@ -26,9 +26,13 @@ function scenario(part) {
     const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Backspace: 8, Yellow: 590, Blue: 406, Forward: 417, ChUp: 516, ChDown: 517, Green: 404, Red: 403 };
     let code = 3, time = 0, src = '', paused = true;
     const def = (k, d) => Object.defineProperty(v, k, d);
-    def('currentTime', { get: () => time, set: x => { time = x; } }); def('duration', { get: () => 1000 }); def('paused', { get: () => paused });
+    def('currentTime', { get: () => time, set: x => { time = x; sets++; } }); def('duration', { get: () => 1000 }); def('paused', { get: () => paused });
     def('src', { get: () => src, set: x => { src = x; time = 0; } }); def('error', { get: () => ({ code }) });
-    v.play = () => { paused = false; }; v.pause = () => { paused = true; }; v.load = () => {};
+    // Like the TV: a paused seek keeps the old picture until playback runs; the clock moves only while muted, to keep the other checks exact.
+    let drawn = 0, sets = 0, clockTimer; const near = x => Math.abs(time - x) < 4;
+    v.play = () => { paused = false; clearInterval(clockTimer); if (v.muted) clockTimer = setInterval(() => { time += 0.05; drawn = time; }, 20); };
+    v.pause = () => { paused = true; clearInterval(clockTimer); };
+    v.addEventListener('volumechange', () => { if (!v.muted) clearInterval(clockTimer); }); v.load = () => {};
     const idle = async () => { for (let i = 0; i < 100 && (/^Caricamento/.test($('msg').textContent) && !shown('player') || /in corso/.test($('foot').textContent)); i++) await wait(30); };
     const key = async (...ks) => { for (const k of ks) { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { keyCode: CODE[k], bubbles: true, cancelable: true })); window.dispatchEvent(new KeyboardEvent('keyup', { keyCode: CODE[k] })); await wait(60); await idle(); } };
     const fail = async () => { const e = () => v.dispatchEvent(new Event('error')); e(); await wait(2200); e(); await wait(4200); e(); await wait(1500); }; // first try + 2 retries
@@ -68,10 +72,12 @@ function scenario(part) {
         await toResults();         await key('Yellow'); ok('giallo aggiunge ai preferiti', !!store('favs')['movie:39'] && sel().startsWith('\u2605'));
         await key('Blue'); ok('blu apre la scheda', $('info').textContent.includes('Trama')); await key('Backspace');
         await key('Enter'); ok('OK avvia subito il film', shown('player') && src.endsWith('/movie/u/p%261/39.mkv'));
-        await key('ArrowRight'); ok('salto: pausa e anteprima', paused && time === 10);
-        v.dispatchEvent(new Event('seeked')); await wait(500); await key('ArrowRight'); v.dispatchEvent(new Event('seeked')); await wait(900);
-        ok('salto: riparte al rilascio', !paused && time === 20);
-        await key('Forward'); v.dispatchEvent(new Event('seeked')); await wait(900); ok('avanti veloce 1 minuto', time === 80);
+        await key('ArrowRight'); ok('salto: anteprima senza audio', !paused && v.muted && near(10)); ok('salto: di quanto e dove', shown('jump') && $('jumpBy').textContent === '+0:10' && $('jumpTo').textContent.startsWith('vai a 0:10'));
+        v.dispatchEvent(new Event('seeked')); await wait(200); ok('salto: la scena si vede', !paused && v.muted && drawn > 10 && drawn < 11); await wait(200); await key('ArrowRight'); v.dispatchEvent(new Event('seeked')); await wait(900);
+        ok('salto: riparte al rilascio', !paused && !v.muted && near(20) && !shown('jump'));
+        await key('Forward'); v.dispatchEvent(new Event('seeked')); await wait(900); ok('avanti veloce 1 minuto', near(80));
+        await key('Enter'); const held = time; await key('ArrowRight'); await wait(650); v.dispatchEvent(new Event('seeked')); await wait(400);
+        ok('salto in pausa: scena visibile e resta in pausa', paused && !v.muted && near(held + 10) && drawn === time); await key('Enter');
         time = 0; const beat = setInterval(() => v.dispatchEvent(new Event('seeked')), 40);
         await holdKey('ArrowRight', 3500); const far = $('osdTime').textContent; await wait(1000); const end = time; await wait(500); clearInterval(beat);
         ok('freccia tenuta: accelera e riparte al rilascio (' + end + ' s)', end > 120 && end < 300 && far.includes('+') && !paused && time === end);
@@ -87,9 +93,13 @@ function scenario(part) {
         ok('sigla imparata dal salto', intro.introFrom === 20 && intro.introTo > 40);
         at2(22); ok('Salta sigla compare', shown('skip') && $('skipText').textContent === 'Salta sigla');
         await key('Enter'); ok('OK salta la sigla', time === intro.introTo && !shown('skip'));
+        at2(intro.introTo - 6); ok('riparte da poco prima: il pulsante non ricompare', !shown('skip')); at2(intro.introTo);
         await key('ArrowDown'); ok('menu', rows()[0].startsWith('Prossimo episodio') && rows()[1] === 'Stagioni ed episodi');
-        await key('ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'ArrowRight', 'Enter');
-        ok('punto di salto al secondo', store('marks')['show:9'].credits === 1000 - (Math.floor(intro.introTo) + 11) && time === intro.introTo);
+        await key('ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter', 'ArrowUp', 'ArrowRight');
+        await wait(400); const mark = time; time -= 1; v.dispatchEvent(new Event('seeked')); await wait(200); const early = !paused && v.muted && shown('veil'); await wait(700);
+        ok('punto di salto: mostra il secondo scelto', early && paused && !v.muted && !shown('veil') && drawn >= mark && drawn < mark + 0.5);
+        const jumps = sets; await key('ArrowRight'); await wait(1300); ok('punto di salto: un secondo avanti senza nuovo salto', sets === jumps && paused && !shown('veil') && drawn >= mark + 1 && drawn < mark + 1.5); await key('Enter');
+        ok('punto di salto al secondo', store('marks')['show:9'].credits === 1000 - (Math.floor(intro.introTo) + 12) && time === intro.introTo);
         await key('Enter', 'Red'); ok('Rosso lo rimuove', store('marks')['show:9'].credits === undefined);
         await key('Backspace', 'Backspace'); ok('menu chiuso', !shown('menu') && shown('player'));
         at2(920); ok('Prossimo episodio compare', shown('skip') && $('skipText').textContent === 'Prossimo episodio'); at2(925); ok('conto alla rovescia', $('skipFill').style.width === '50%');

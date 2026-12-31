@@ -616,7 +616,7 @@
 
   /* ---------- Player ---------- */
 
-  var osdTimer, seekTimer, seekTo = null, lastSave = 0, seekFrom = 0, seekBusy = false, seekResume = false, holdStart = 0, lastKey = 0, lastStep = 0, lastDir = 0;
+  var osdTimer, seekTimer, seekTo = null, lastSave = 0, seekFrom = 0, seekBusy = false, seekResume = false, sought = null, soughtAt = 0, frameTimer = null, holdStart = 0, lastKey = 0, lastStep = 0, lastDir = 0;
   var RAMP = { normal: [[12, 120], [8, 60], [5, 30], [2, 20], [0, 10]], fast: [[9, 300], [4, 120], [0, 60]] }; // [seconds held, step]
 
   function clock(s) {
@@ -647,7 +647,7 @@
     $('osdTitle').textContent = (p.show ? p.show.title + ' - ' : '') + p.item.title;
     visible('bar', p.item.kind !== 'live');
     $('fill').style.width = (isFinite(d) && d ? t / d * 100 : 0) + '%';
-    $('osdTime').textContent = p.item.kind === 'live' ? 'In diretta' : clock(t) + (isFinite(d) ? ' / ' + clock(d) : '') + (seekTo !== null ? '      ' + (seekTo >= seekFrom ? '+' : '-') + clock(Math.abs(seekTo - seekFrom)) : video.paused ? '      In pausa' : '      Gi\u00f9: opzioni');
+    $('osdTime').textContent = p.item.kind === 'live' ? 'In diretta' : clock(t) + (isFinite(d) ? ' / ' + clock(d) : '') + (seekTo !== null ? '      ' + (seekTo >= seekFrom ? '+' : '-') + clock(Math.abs(seekTo - seekFrom)) : !running() ? '      In pausa' : '      Gi\u00f9: opzioni');
     visible('osd', true);
     clearTimeout(osdTimer);
     osdTimer = setTimeout(function () { visible('osd', false); }, 4000);
@@ -677,36 +677,66 @@
     visible('osd', false); visible('player', false); visible('browse', true);
     render();
   }
-  // Holding the key grows the step; meanwhile the film is paused and shows the target scene, one seek at a time.
+  // Holding the key grows the step; meanwhile the film runs muted and jumps to the target scene, one seek at a time
+  // (compared on the TV: pausing at every scene shows about half as many).
   function seek(dir, fast) {
     var now = Date.now(), held = now - lastKey < 450 && dir === lastDir, step;
     if (playing.item.kind === 'live' || !isFinite(video.duration) || playing.at) { return; }
     lastKey = now; lastDir = dir;
     if (!held) { holdStart = now; } else if (now - lastStep < 250) { return; } // at most 4 steps per second
     lastStep = now;
-    if (seekTo === null) { seekResume = !video.paused; seekFrom = seekTo = video.currentTime; video.pause(); }
+    if (seekTo === null) { seekResume = running(); seekFrom = seekTo = video.currentTime; stopFrame(); video.muted = true; video.play(); }
     step = RAMP[fast ? 'fast' : 'normal'].filter(function (r) { return (now - holdStart) / 1000 >= r[0]; })[0][1];
     seekTo = Math.max(0, Math.min(video.duration - 1, seekTo + dir * step));
+    $('jumpBy').textContent = (seekTo >= seekFrom ? '+' : '-') + clock(Math.abs(seekTo - seekFrom));
+    $('jumpTo').textContent = 'vai a ' + clock(seekTo) + '  \u00b7  passo ' + (step < 60 ? step + ' s' : step / 60 + ' min');
+    $('start').style.left = seekFrom / video.duration * 100 + '%';
+    visible('jump', true); visible('start', true);
     osd();
     preview();
     clearTimeout(seekTimer);
     seekTimer = setTimeout(function () {
-      var t = seekTo;
+      var t = seekTo, stale = sought !== t || video.ended;
       cancelSeek();
       learnIntro(seekFrom, t);
-      if (Math.abs(video.currentTime - t) > 0.5) { video.currentTime = t; }
-      if (seekResume) { video.play(); }
+      if (!seekResume) { video.pause(); }
+      if (stale) { video.currentTime = t; }
+      if (seekResume) { video.play(); } else if (!stale && !video.seeking) { showFrame(); } // otherwise 'seeked' shows it
       osd();
     }, 700);
   }
   function preview() {
-    if (seekBusy || seekTo === null || Math.abs(video.currentTime - seekTo) < 0.5) { return; }
+    if (seekBusy || seekTo === null || sought === seekTo) { return; }
     seekBusy = true;
-    video.currentTime = seekTo;
+    soughtAt = Date.now();
+    video.currentTime = sought = seekTo;
   }
-  function cancelSeek() { clearTimeout(seekTimer); seekTo = null; seekBusy = false; }
-  video.addEventListener('seeked', function () { seekBusy = false; setTimeout(preview, 150); });
-  function toggle() { if (video.paused) { video.play(); } else { video.pause(); remember(false); } osd(); }
+  function cancelSeek() { clearTimeout(seekTimer); stopFrame(); video.muted = false; seekTo = sought = null; seekBusy = false; visible('jump', false); visible('start', false); }
+  function running() { return !video.paused && frameTimer === null; }
+  function stopFrame() { visible('veil', false); if (frameTimer !== null) { clearTimeout(frameTimer); frameTimer = null; video.muted = false; } }
+  // Measured on the TV: after a seek the clock shows the target, but playback restarts from the keyframe 6-9 s earlier, about 1 s later,
+  // and playbackRate is ignored. So play muted until the clock moves, then pause; in the editor go on, veiled, to the chosen second.
+  function showFrame() {
+    var from = video.currentTime, target = edit ? edit.v : 0, t0 = Date.now(), limit = edit ? 15000 : 3000;
+    stopFrame();
+    visible('veil', !!edit);
+    video.muted = true;
+    video.play();
+    function tick() {
+      var t = video.currentTime;
+      if (edit && t !== from) { edit.real = true; }
+      if ((t === from || t < target) && !video.ended && Date.now() - t0 < limit) { frameTimer = setTimeout(tick, 50); return; }
+      video.pause();
+      stopFrame();
+    }
+    frameTimer = setTimeout(tick, 50);
+  }
+  video.addEventListener('seeked', function () {
+    if (video.seeking || frameTimer !== null) { return; } // a newer seek is under way, or the picture is already coming
+    if (seekTo !== null) { setTimeout(function () { seekBusy = false; preview(); }, Math.max(0, 700 - (Date.now() - soughtAt))); } // time to draw the scene
+    else if (playing && video.paused) { showFrame(); }
+  });
+  function toggle() { if (seekTo !== null) { return; } if (!running()) { stopFrame(); video.play(); } else { video.pause(); remember(false); } osd(); }
 
   /* ---------- Series: skip recap / intro, next episode, options menu ---------- */
 
@@ -737,11 +767,12 @@
     var t = video.currentTime, d = video.duration, next = neighbour(1);
     function inside(a, b) { return markOf(a) !== undefined && markOf(b) !== undefined && t >= markOf(a) - 3 && t < markOf(b) - 3; }
     if (!playing.show || playing.at || seekTo !== null || menu) { return null; }
-    if (inside('recapFrom', 'recapTo')) { return { label: 'Salta riepilogo', ok: function () { video.currentTime = markOf('recapTo'); } }; }
-    if (inside('introFrom', 'introTo')) { return { label: 'Salta sigla', ok: function () { video.currentTime = markOf('introTo'); } }; }
+    if (inside('recapFrom', 'recapTo')) { return { label: 'Salta riepilogo', ok: function () { skipTo('recapTo'); } }; }
+    if (inside('introFrom', 'introTo')) { return { label: 'Salta sigla', ok: function () { skipTo('introTo'); } }; }
     if (next && !playing.noAuto && isFinite(d) && d - t <= (markOf('credits') || 90) && d - t > 2) { return { label: 'Prossimo episodio', next: true, ok: function () { playNext(false); } }; }
     return null;
   }
+  function skipTo(k) { playing.skipped = skip.label; playing.skippedAt = Date.now(); video.currentTime = markOf(k); }
   function setSkip(a) {
     skip = a;
     visible('skip', !!a);
@@ -751,6 +782,7 @@
     var a = findSkip(), done;
     if (!a) { playing.dismissed = null; }
     if (a && a.label === playing.dismissed) { a = null; }
+    if (a && a.label === playing.skipped && Date.now() - playing.skippedAt < 15000) { a = null; } // playback restarts up to 9 s before the target
     setSkip(a);
     if (!a || !a.next) { playing.count = null; $('skipFill').style.width = '0'; return; }
     if (playing.count === null || playing.count === undefined) { playing.count = video.currentTime; }
@@ -799,7 +831,8 @@
   function closeMenu() { menu = edit = null; clearTimeout(editTimer); visible('menu', false); }
   function startEdit(m) {
     var val = markOf(m[0]);
-    edit = { k: m[0], label: m[1], v: Math.floor(val === undefined ? video.currentTime : m[0] === 'credits' ? video.duration - val : val), back: video.currentTime, resume: !video.paused };
+    edit = { k: m[0], label: m[1], v: Math.floor(val === undefined ? video.currentTime : m[0] === 'credits' ? video.duration - val : val), back: video.currentTime, resume: running(), real: running() };
+    stopFrame();
     video.pause();
     nudge(0);
   }
@@ -807,14 +840,23 @@
     edit.v = Math.max(0, Math.min(Math.floor(video.duration) - 1, edit.v + d));
     drawMenu();
     clearTimeout(editTimer);
-    editTimer = setTimeout(function () { video.currentTime = edit.v; }, 300); // shows the scene once the keys settle
+    editTimer = setTimeout(function () {
+      var gap = edit.v - video.currentTime;
+      stopFrame(); video.pause();
+      if (edit.real && gap > -1 && gap <= 0) { return; } // already on the screen
+      if (edit.real && gap > 0 && gap <= 5) { showFrame(); return; } // quicker than restarting from the keyframe
+      edit.real = false;
+      visible('veil', true);
+      video.currentTime = edit.v;
+    }, 300); // shows the scene once the keys settle
   }
   function endEdit() {
     var e = edit, i = MARKS.map(function (m) { return m[0]; }).indexOf(e.k);
     clearTimeout(editTimer);
     edit = null;
+    stopFrame();
+    if (e.resume) { video.play(); } else { video.pause(); }
     video.currentTime = e.back;
-    if (e.resume) { video.play(); }
     openMenu('marks', i);
   }
   function saveEdit() {
@@ -850,7 +892,7 @@
   });
   video.addEventListener('ended', function () {
     var p = playing, next;
-    if (!p) { return; }
+    if (!p || edit || seekTo !== null) { return; } // reached while only showing a scene
     remember(true);
     next = p.show && neighbour(1);
     if (next) { play(next, { queue: p.queue, show: p.show }); } else { p.at = 1; stop(); } // p.at: already recorded as finished
