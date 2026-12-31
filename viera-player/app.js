@@ -616,8 +616,8 @@
 
   /* ---------- Player ---------- */
 
-  var osdTimer, seekTimer, seekTo = null, lastSave = 0, seekFrom = 0, seekBusy = false, seekResume = false, sought = null, soughtAt = 0, frameTimer = null, holdStart = 0, lastKey = 0, lastStep = 0, lastDir = 0;
-  var RAMP = { normal: [[12, 120], [8, 60], [5, 30], [2, 20], [0, 10]], fast: [[9, 300], [4, 120], [0, 60]] }; // [seconds held, step]
+  var osdTimer, seekTimer, seekTo = null, lastSave = 0, seekFrom = 0, seekBusy = false, seekResume = false, sought = null, soughtAt = 0, frameTimer = null, holdStart = 0;
+  var RAMP = { normal: [[20, 300], [14, 120], [9, 60], [6, 30], [3, 20], [0, 10]], fast: [[9, 300], [4, 120], [0, 60]] }; // [seconds held, step]
 
   function clock(s) {
     var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = Math.floor(s) % 60;
@@ -678,13 +678,13 @@
     render();
   }
   // Holding the key grows the step; meanwhile the film runs muted and jumps to the target scene, one seek at a time
-  // (compared on the TV: pausing at every scene shows about half as many).
+  // (compared on the TV: pausing at every scene shows about half as many). A scene takes 0.8-1.6 s, so a held key steps once per scene.
   function seek(dir, fast) {
-    var now = Date.now(), held = now - lastKey < 450 && dir === lastDir, step;
+    var now = Date.now(), step;
     if (playing.item.kind === 'live' || !isFinite(video.duration) || playing.at) { return; }
-    lastKey = now; lastDir = dir;
-    if (!held) { holdStart = now; } else if (now - lastStep < 250) { return; } // at most 4 steps per second
-    lastStep = now;
+    clearTimeout(seekTimer);
+    seekTimer = setTimeout(land, 700);
+    if (heldKey === null) { holdStart = now; } else if (seekBusy) { return; }
     if (seekTo === null) { seekResume = running(); seekFrom = seekTo = video.currentTime; stopFrame(); video.muted = true; video.play(); }
     step = RAMP[fast ? 'fast' : 'normal'].filter(function (r) { return (now - holdStart) / 1000 >= r[0]; })[0][1];
     seekTo = Math.max(0, Math.min(video.duration - 1, seekTo + dir * step));
@@ -694,16 +694,16 @@
     visible('jump', true); visible('start', true);
     osd();
     preview();
-    clearTimeout(seekTimer);
-    seekTimer = setTimeout(function () {
-      var t = seekTo, stale = sought !== t || video.ended;
-      cancelSeek();
-      learnIntro(seekFrom, t);
-      if (!seekResume) { video.pause(); }
-      if (stale) { video.currentTime = t; }
-      if (seekResume) { video.play(); } else if (!stale && !video.seeking) { showFrame(); } // otherwise 'seeked' shows it
-      osd();
-    }, 700);
+  }
+  function land() {
+    var t = seekTo, stale = sought !== t || video.ended;
+    if (t === null) { return; }
+    cancelSeek();
+    learnIntro(seekFrom, t);
+    if (!seekResume) { video.pause(); }
+    if (stale) { video.currentTime = t; }
+    if (seekResume) { video.play(); } else if (!stale && !video.seeking) { showFrame(); } // otherwise 'seeked' shows it
+    osd();
   }
   function preview() {
     if (seekBusy || seekTo === null || sought === seekTo) { return; }

@@ -26,10 +26,10 @@ function scenario(part) {
     const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Backspace: 8, Yellow: 590, Blue: 406, Forward: 417, ChUp: 516, ChDown: 517, Green: 404, Red: 403 };
     let code = 3, time = 0, src = '', paused = true;
     const def = (k, d) => Object.defineProperty(v, k, d);
-    def('currentTime', { get: () => time, set: x => { time = x; sets++; } }); def('duration', { get: () => 1000 }); def('paused', { get: () => paused });
+    def('currentTime', { get: () => time, set: x => { time = asked = x; sets++; } }); def('duration', { get: () => 1000 }); def('paused', { get: () => paused });
     def('src', { get: () => src, set: x => { src = x; time = 0; } }); def('error', { get: () => ({ code }) });
     // Like the TV: a paused seek keeps the old picture until playback runs; the clock moves only while muted, to keep the other checks exact.
-    let drawn = 0, sets = 0, clockTimer; const near = x => Math.abs(time - x) < 4;
+    let drawn = 0, sets = 0, asked = 0, inStep, clockTimer; const near = x => Math.abs(time - x) < 4;
     v.play = () => { paused = false; clearInterval(clockTimer); if (v.muted) clockTimer = setInterval(() => { time += 0.05; drawn = time; }, 20); };
     v.pause = () => { paused = true; clearInterval(clockTimer); };
     v.addEventListener('volumechange', () => { if (!v.muted) clearInterval(clockTimer); }); v.load = () => {};
@@ -79,8 +79,9 @@ function scenario(part) {
         await key('Enter'); const held = time; await key('ArrowRight'); await wait(650); v.dispatchEvent(new Event('seeked')); await wait(400);
         ok('salto in pausa: scena visibile e resta in pausa', paused && !v.muted && near(held + 10) && drawn === time); await key('Enter');
         time = 0; const beat = setInterval(() => v.dispatchEvent(new Event('seeked')), 40);
-        await holdKey('ArrowRight', 3500); const far = $('osdTime').textContent; await wait(1000); const end = time; await wait(500); clearInterval(beat);
-        ok('freccia tenuta: accelera e riparte al rilascio (' + end + ' s)', end > 120 && end < 300 && far.includes('+') && !paused && time === end);
+        const before = sets, from = time; setTimeout(() => { inStep = [sets - before, $('jumpBy').textContent, Math.round((asked - from) / 10) * 10]; }, 2000); await holdKey('ArrowRight', 3500); const far = $('osdTime').textContent; await wait(1000); const end = time; await wait(500); clearInterval(beat);
+        ok('freccia tenuta: accelera e riparte al rilascio (' + end + ' s)', end > 45 && end < 100 && far.includes('+') && !paused && time === end);
+        ok('freccia tenuta: un passo per ogni immagine (' + inStep + ')', inStep[0] === 3 && inStep[1] === '+0:30' && inStep[2] === 30);
         time = 500; v.dispatchEvent(new Event('timeupdate')); src = ''; v.dispatchEvent(new Event('error')); await wait(2200); v.dispatchEvent(new Event('loadedmetadata'));
         ok('errore a meta film: riprende dal punto', src.endsWith('/39.mkv') && time === 500);
         time = 300; await key('Backspace'); ok('posizione salvata', store('progress')['movie:39'].t === 300);
@@ -89,7 +90,7 @@ function scenario(part) {
         await key('Backspace', 'Backspace', 'Backspace', 'Backspace'); await key('ArrowRight', 'Enter', 'ArrowRight', 'Enter', 'ArrowRight', 'Enter');
         ok('scheda serie', title() === 'Show'); await key('ArrowRight', 'Enter', 'ArrowRight', 'Enter'); ok('episodio', src.endsWith('/series/u/p%261/12.mp4'));
         const at2 = x => { time = x; v.dispatchEvent(new Event('timeupdate')); }, rows = () => [...document.querySelectorAll('.menuRow')].map(x => x.textContent);
-        v.dispatchEvent(new Event('loadedmetadata')); at2(20); await holdKey('ArrowRight', 1500); await wait(900); const intro = store('marks')['show:9'];
+        v.dispatchEvent(new Event('loadedmetadata')); at2(20); const beat2 = setInterval(() => v.dispatchEvent(new Event('seeked')), 40); await holdKey('ArrowRight', 1700); clearInterval(beat2); await wait(900); const intro = store('marks')['show:9'];
         ok('sigla imparata dal salto', intro.introFrom === 20 && intro.introTo > 40);
         at2(22); ok('Salta sigla compare', shown('skip') && $('skipText').textContent === 'Salta sigla');
         await key('Enter'); ok('OK salta la sigla', time === intro.introTo && !shown('skip'));
